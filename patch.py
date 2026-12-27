@@ -11,10 +11,6 @@ for slug, version in zip(('animelib', 'yummyanime'), sys.argv[1:], strict=True):
         raise ValueError(f'Review {slug} Kodik decoder changes')
     # Uri.decode preserves literal plus signs, unlike form URLDecoder.
     text = text.replace('import android.net.Uri\n', '').replace('Uri.decode(', 'decodeComponent(')
-    text += '''
-private fun decodeComponent(value: String): String =
-    java.net.URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
-'''
     text = text.replace("import app.cash.quickjs.QuickJs\n", "").replace("QuickJs.create()", "playerContext()")
     text = re.sub(r"""\.evaluate\("t='\$(videoInfo|encodedSrc)'; \$encodeScript"\)""", r".evaluatePlayer(\1, encodeScript)", text)
     if 'QuickJs' in text or '.evaluatePlayer(' not in text:
