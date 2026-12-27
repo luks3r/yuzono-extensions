@@ -2,10 +2,10 @@
   {
     "name": "Aniyomi: Animelib Tsunagu",
     "pkg": "eu.kanade.tachiyomi.animeextension.ru.animelibtsunagu",
-    "apk": "aniyomi-ru.animelibtsunagu-v16.23.apk",
+    "apk": "aniyomi-ru.animelibtsunagu-v16.24.apk",
     "lang": "ru",
-    "code": 23,
-    "version": "16.23",
+    "code": 24,
+    "version": "16.24",
     "nsfw": 1,
     "torrent": 0,
     "sources": [
@@ -20,10 +20,10 @@
   {
     "name": "Aniyomi: YummyAnime Tsunagu",
     "pkg": "eu.kanade.tachiyomi.animeextension.ru.yummyanimetsunagu",
-    "apk": "aniyomi-ru.yummyanimetsunagu-v16.8.apk",
+    "apk": "aniyomi-ru.yummyanimetsunagu-v16.9.apk",
     "lang": "ru",
-    "code": 8,
-    "version": "16.8",
+    "code": 9,
+    "version": "16.9",
     "nsfw": 0,
     "torrent": 0,
     "sources": [
