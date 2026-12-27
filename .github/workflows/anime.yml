@@ -1,0 +1,149 @@
+name: Anime for Tsunagu
+on:
+  schedule:
+    - cron: '37 6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['patch.py', 'player.kt', 'publish.py', '.github/workflows/anime.yml']
+permissions:
+  contents: read
+concurrency: anime-catalog
+jobs:
+  build:
+    if: github.repository == 'luks3r/yuzono-extensions' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      tree: ${{ steps.check.outputs.tree }}
+      revision: ${{ steps.check.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: repo
+          path: catalog
+          persist-credentials: false
+          sparse-checkout: |
+            /source-tree
+            /index.min.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: yuzono/anime-extensions
+          ref: master
+          path: upstream
+          persist-credentials: false
+          sparse-checkout: |
+            src/ru/animelib
+            src/ru/yummyanime
+            common
+            compiler
+            core
+            extensions-lib
+            gradle
+            lib
+            lib-multisrc
+      - id: check
+        working-directory: upstream
+        run: |
+          tree=$(git rev-parse HEAD:src/ru/animelib HEAD:src/ru/yummyanime | git hash-object --stdin)
+          if [[ "$GITHUB_EVENT_NAME" == schedule && -f ../catalog/source-tree && "$tree" == "$(cat ../catalog/source-tree)" ]]; then
+            exit 0
+          fi
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          a=23
+          y=8
+          if [[ -f ../catalog/index.min.json ]]; then
+            a=$(jq -er '.[0].code + 1' ../catalog/index.min.json)
+            y=$(jq -er '.[1].code + 1' ../catalog/index.min.json)
+          fi
+          python3 ../patch.py "$a" "$y"
+      - if: steps.check.outputs.tree
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '21'
+      - if: steps.check.outputs.tree
+        working-directory: upstream
+        run: |
+          ./gradlew --no-daemon :src:ru:animelibtsunagu:assembleRelease :src:ru:yummyanimetsunagu:assembleRelease
+          for slug in animelibtsunagu yummyanimetsunagu; do
+            dir="src/ru/$slug"
+            out="../bundle/$slug"
+            mkdir -p "$out"
+            cp "$dir"/build/outputs/apk/release/*.apk "$out/input.apk"
+            cp "$dir/build/keiyoushi-source-info.json" "$out/info.json"
+            cp "$dir/res/mipmap-xxxhdpi/ic_launcher.png" "$out/icon.png"
+          done
+      - name: Verify runtime dependencies and install both APKs
+        if: steps.check.outputs.tree
+        run: |
+          docker run -d --name smoke -p 127.0.0.1:16007:6007 -e TSUNAGU_SYNC_ADDR= ghcr.io/moku-project/tsunagu:0.9.0@sha256:3b7b81b4b8eaa62a48f6c0451a2919c50a5169f7309a1247c43f9ada64e5a367
+          trap 'docker rm -f smoke' EXIT
+          curl -fsS --retry 12 --retry-delay 2 --retry-all-errors http://127.0.0.1:16007/healthz
+          for apk in bundle/*/input.apk; do
+            unzip -p "$apk" 'classes*.dex' > "$RUNNER_TEMP/classes.dex"
+            grep -aq 'Lorg/graalvm/polyglot/Context;' "$RUNNER_TEMP/classes.dex"
+            if grep -aq 'Lapp/cash/quickjs/QuickJs;' "$RUNNER_TEMP/classes.dex"; then exit 1; fi
+            curl -fsS -F file=@"$apk" http://127.0.0.1:16007/api/extensions/install-file | jq -e '.contentType == "anime"'
+          done
+      - if: steps.check.outputs.tree
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: extensions
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    if: needs.build.outputs.tree
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: repo
+          path: catalog
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: extensions
+          path: bundle
+      - name: Sign on a separate runner
+        env:
+          KEYSTORE: ${{ secrets.APK_KEYSTORE }}
+          PASSWORD: ${{ secrets.APK_PASSWORD }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/anime.p12"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE" | base64 -d > "$key"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          for slug in animelibtsunagu yummyanimetsunagu; do
+            dir=bundle/$slug
+            "$tools/aapt" dump badging "$dir/input.apk" > "$RUNNER_TEMP/manifest"
+            grep -F "package: name='eu.kanade.tachiyomi.animeextension.ru.$slug' versionCode='$(jq -er .versionCode "$dir/info.json")'" "$RUNNER_TEMP/manifest"
+            "$tools/apksigner" sign --ks "$key" --ks-pass env:PASSWORD --out "$dir/signed.apk" "$dir/input.apk"
+            "$tools/apksigner" verify --print-certs "$dir/signed.apk" | awk '/certificate SHA-256 digest:/ {print $NF}' | grep -Fx "$(cat signer.sha256)"
+          done
+      - name: Publish both APKs and index together
+        env:
+          TREE: ${{ needs.build.outputs.tree }}
+          REVISION: ${{ needs.build.outputs.revision }}
+        run: |
+          python3 publish.py
+          cp README.md catalog/
+          cd catalog
+          echo "$TREE" > source-tree
+          echo "$REVISION" > upstream
+          git add apk icon index.json index.min.json upstream source-tree SHA256SUMS README.md
+          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Update anime extensions from $REVISION"
+          git push origin HEAD:repo
