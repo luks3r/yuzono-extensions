@@ -1,0 +1,86 @@
+diff --git a/src/ru/animelib/src/eu/kanade/tachiyomi/animeextension/ru/animelib/Animelib.kt b/src/ru/animelib/src/eu/kanade/tachiyomi/animeextension/ru/animelib/Animelib.kt
+index 2ccbe21..840e897 100644
+--- a/src/ru/animelib/src/eu/kanade/tachiyomi/animeextension/ru/animelib/Animelib.kt
++++ b/src/ru/animelib/src/eu/kanade/tachiyomi/animeextension/ru/animelib/Animelib.kt
+@@ -103,6 +103,14 @@ abstract class Animelib :
+             builder.header("User-Agent", "Mozilla/5.0 (Android)")
+         }
+ 
++        // Pin the destination independently of mirrors and upstream API changes.
++        if (request.url.isHttps && host == "hapi.hentaicdn.org" && request.url.port == 443 && request.url.encodedPath.startsWith("/api/")) {
++            session().first?.let {
++                builder.header("Authorization", "Bearer $it")
++                builder.header("Cache-Control", "no-store")
++            }
++        }
++
+         val requestToProceed = builder.build()
+         val response = chain.proceed(requestToProceed)
+ 
+@@ -117,6 +125,38 @@ abstract class Animelib :
+     // =============================== Preference ===============================
+     private val preferences by getPreferencesLazy()
+ 
++    // Tsunagu returns every declared field to the client. Consume the import before that happens.
++    @Synchronized
++    private fun session(): Pair<String?, String> {
++        val input = preferences.getString("bearer_token", null)
++        if (input != null) {
++            val value = input.trim().removePrefix("Bearer ").trim()
++            val edit = preferences.edit().remove("bearer_token")
++            when {
++                value == "-" || input.isBlank() -> {
++                    edit.remove("access_token").remove("imported_at").remove("user_id").remove("expires_in")
++                }
++                value.length !in 1..8192 || !value.matches(Regex("[A-Za-z0-9._~+/-]+=*")) -> {
++                    edit.apply()
++                    return null to "Неверный формат. Сохранённые данные не изменены."
++                }
++                else -> edit.putString("access_token", value).putLong("imported_at", System.currentTimeMillis())
++            }
++            edit.apply()
++        }
++        val token = preferences.getString("access_token", null) ?: return null to "Токен не задан."
++        val lifetime = preferences.getString("expires_in", "").orEmpty().trim()
++        if (lifetime.isNotEmpty() && lifetime != "0") {
++            val ms = lifetime.toLongOrNull()
++            if (ms == null || ms <= 0) return null to "Проверьте Expires In (ms)."
++            if (System.currentTimeMillis() - preferences.getLong("imported_at", 0L) >= ms) {
++                preferences.edit().remove("access_token").remove("imported_at").apply()
++                return null to "Срок истёк. Введите новый токен."
++            }
++        }
++        return token to "Токен сохранён. Для удаления введите дефис."
++    }
++
+     override fun setupPreferenceScreen(screen: PreferenceScreen) {
+         ListPreference(screen.context).apply {
+             key = PREF_SERVER_KEY
+@@ -178,6 +218,27 @@ abstract class Animelib :
+             summary = "Список студий или ключевых слов через запятую (экспериментальная функция)"
+             setDefaultValue("")
+         }.also(screen::addPreference)
++
++        EditTextPreference(screen.context).apply {
++            key = "bearer_token"
++            title = "Bearer Token"
++            summary = session().second
++            setDefaultValue("")
++        }.also(screen::addPreference)
++
++        EditTextPreference(screen.context).apply {
++            key = "user_id"
++            title = "User ID"
++            summary = "Необязательный ID аккаунта AnimeLib для справки"
++            setDefaultValue("")
++        }.also(screen::addPreference)
++
++        EditTextPreference(screen.context).apply {
++            key = "expires_in"
++            title = "Expires In (ms)"
++            summary = "Срок от ввода токена в мс. Пусто или 0 — срок определяет сайт."
++            setDefaultValue("")
++        }.also(screen::addPreference)
+     }
+ 
+     // =============================== Details ===============================

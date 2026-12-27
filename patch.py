@@ -1,7 +1,10 @@
 """Prepare the two standalone Tsunagu variants in a disposable Yuzono checkout."""
 from pathlib import Path
 import re
+import subprocess
 import sys
+
+subprocess.run(['git', 'apply', Path(__file__).with_name('animelib.patch')], check=True)
 
 for slug, version in zip(('animelib', 'yummyanime'), sys.argv[1:], strict=True):
     module = Path('src/ru') / slug
