@@ -1,5 +1,5 @@
 diff --git a/src/ru/animelib/src/eu/kanade/tachiyomi/animeextension/ru/animelib/Animelib.kt b/src/ru/animelib/src/eu/kanade/tachiyomi/animeextension/ru/animelib/Animelib.kt
-index 2ccbe21..840e897 100644
+index 2ccbe21..9f95633 100644
 --- a/src/ru/animelib/src/eu/kanade/tachiyomi/animeextension/ru/animelib/Animelib.kt
 +++ b/src/ru/animelib/src/eu/kanade/tachiyomi/animeextension/ru/animelib/Animelib.kt
 @@ -103,6 +103,14 @@ abstract class Animelib :
@@ -84,3 +84,84 @@ index 2ccbe21..840e897 100644
      }
  
      // =============================== Details ===============================
+@@ -263,36 +324,28 @@ abstract class Animelib :
+         val videoServer = fetchPreferredVideoServer()
+         val teams = preferences.getString(PREF_DUB_TEAM_KEY, "")?.split(',')
+ 
+-        val preferredTeams = episodeData.data.players?.filter { videoInfo ->
+-            teams.isNullOrEmpty() || teams.any { videoInfo.team.name.contains(it.trim(), true) }
+-        } ?: episodeData.data.players
+-
+-        val useMaxQuality = preferences.getBoolean(
+-            PREF_USE_MAX_QUALITY_KEY,
+-            PREF_USE_MAX_QUALITY_DEFAULT,
+-        )
+-        val videoInfoList = preferredTeams?.filter { videoInfo ->
+-            val quality = bestQuality(videoInfo)
+-            val noneBetter = preferredTeams.none {
+-                bestQuality(it) > quality && it.team.name == videoInfo.team.name
+-            }
+-
+-            noneBetter || !useMaxQuality
+-        } ?: preferredTeams
+-
+         val ignoreSubs = preferences.getBoolean(PREF_IGNORE_SUBS_KEY, PREF_IGNORE_SUBS_DEFAULT)
++        val useKodik = preferences.getBoolean(PREF_USE_KODIK_KEY, PREF_USE_KODIK_DEFAULT)
+ 
+-        return videoInfoList?.parallelCatchingFlatMap { videoInfo ->
+-            if (ignoreSubs && videoInfo.translationInfo.id == 1) {
+-                return@parallelCatchingFlatMap emptyList()
++        // Moku advances to the next stream on failure. Keep the same dub adjacent.
++        // Each player applies the quality preference independently.
++        val players = episodeData.data.players.orEmpty()
++            .filter { video ->
++                (!ignoreSubs || video.translationInfo.id != 1) &&
++                    (useKodik || !video.player.equals("kodik", true)) &&
++                    (teams.isNullOrEmpty() || teams.any { video.team.name.contains(it.trim(), true) })
+             }
++            .groupBy { it.team.name }
++            .values.flatMap { it.sortedByDescending(::bestQuality) }
++
++        return players.parallelCatchingFlatMap { videoInfo ->
+             val playerName = videoInfo.player.lowercase()
+             when (playerName) {
+                 "kodik" -> kodikVideoLinks(videoInfo.src, videoInfo.team.name)
+                 "animelib" -> animelibVideoLinks(videoInfo, videoServer)
+                 else -> emptyList()
+             }
+-        } ?: emptyList()
++        }
+     }
+ 
+     private fun videoRequest(episode: SEpisode): Request {
+@@ -405,8 +458,7 @@ abstract class Animelib :
+     }
+ 
+     private suspend fun kodikVideoLinks(playerUrl: String?, teamName: String): List<Video> {
+-        val useKodik = preferences.getBoolean(PREF_USE_KODIK_KEY, PREF_USE_KODIK_DEFAULT)
+-        if (playerUrl.isNullOrEmpty() || !useKodik) {
++        if (playerUrl.isNullOrEmpty()) {
+             return emptyList()
+         }
+ 
+@@ -538,6 +590,11 @@ abstract class Animelib :
+         val maxQuality = bestQuality(videoInfo)
+         val qualityPreference = preferences.getStringSet(PREF_QUALITY_KEY, emptySet())
+ 
++        // The player needs the site origin. Never forward API credentials to media hosts.
++        val mediaHeaders = Headers.Builder()
++            .add("Referer", "https://$domain/")
++            .add("Origin", "https://$domain")
++            .build()
+         val videoList = videoInfo.video.quality.mapNotNull {
+             if (useMaxQuality && it.quality != maxQuality) {
+                 return@mapNotNull null
+@@ -553,7 +610,7 @@ abstract class Animelib :
+ 
+             val quality = "${videoInfo.team.name} (${it.quality}p Animelib)"
+ 
+-            Video(videoUrl = url, videoTitle = quality, subtitleTracks = subtitles)
++            Video(videoUrl = url, videoTitle = quality, headers = mediaHeaders, subtitleTracks = subtitles)
+         }
+ 
+         return videoList
